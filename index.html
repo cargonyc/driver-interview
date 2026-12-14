@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>carGO Health interview</title>
+<style>
+  :root { --ink:#14213d; --muted:#5b6475; --line:#d9dee7; --bg:#f6f7f9; --accent:#0b6e4f; --warn:#9a3412; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:17px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--ink); background:var(--bg); }
+  main { max-width:30rem; margin:0 auto; padding:2rem 1.25rem 3rem; }
+  h1 { font-size:1.45rem; line-height:1.25; margin:0 0 .35rem; }
+  p { margin:.6rem 0; }
+  .muted { color:var(--muted); font-size:.95rem; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:14px; padding:1.25rem; margin-top:1.25rem; }
+  ul { margin:.4rem 0 0; padding-left:1.15rem; }
+  li { margin:.3rem 0; }
+  label { display:block; font-weight:600; margin-bottom:.35rem; }
+  input { width:100%; font:inherit; font-size:1.5rem; letter-spacing:.3em; text-align:center; padding:.6rem; border:1px solid var(--line); border-radius:10px; }
+  button { width:100%; font:inherit; font-weight:600; padding:.85rem 1rem; border-radius:10px; border:0; background:var(--accent); color:#fff; margin-top:.9rem; cursor:pointer; }
+  button.secondary { background:#fff; color:var(--warn); border:1px solid var(--line); }
+  button:disabled { opacity:.55; cursor:default; }
+  .error { color:var(--warn); min-height:1.4em; margin-top:.6rem; }
+  .status { display:flex; align-items:center; gap:.7rem; font-weight:600; font-size:1.1rem; }
+  .dot { width:.9rem; height:.9rem; border-radius:50%; background:var(--line); flex:none; }
+  .dot.talking { background:var(--accent); animation:pulse 1s ease-in-out infinite; }
+  .dot.listening { background:#2563eb; }
+  @keyframes pulse { 50% { transform:scale(1.5); opacity:.6; } }
+  @media (prefers-reduced-motion: reduce) { .dot.talking { animation:none; } }
+  .timer { font-variant-numeric:tabular-nums; color:var(--muted); margin-left:auto; font-weight:500; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>carGO Health first interview</h1>
+  <p class="muted">A voice interview with our automated interviewer. About 15 minutes.</p>
+
+  <section id="start" class="card">
+    <ul>
+      <li>Please don't start this while you're driving.</li>
+      <li>To speak with a person instead, reply to your invitation. During the call, if you ask for a person, the interviewer will ask you to confirm first. If you say yes, the interview ends and your request goes to our team.</li>
+      <li>You're talking to an AI. The interview is recorded so our team can review it, and recording begins once you say yes on the call.</li>
+      <li>Please wait for each question to finish. There will be pauses for your questions.</li>
+    </ul>
+    <div style="margin-top:1.1rem">
+      <label for="code">Access code</label>
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" aria-describedby="err">
+      <button id="go">Connect to the interviewer</button>
+      <div id="err" class="error" role="alert"></div>
+    </div>
+  </section>
+
+  <section id="live" class="card" hidden>
+    <div class="status"><span id="dot" class="dot"></span><span id="state">Connecting</span><span id="timer" class="timer">00:00</span></div>
+    <p class="muted" id="hint">Allow the microphone when your browser asks.</p>
+    <button hidden id="hear">Enable sound</button>
+    <button id="end" class="secondary">End the interview</button>
+  </section>
+
+  <section id="done" class="card" hidden>
+    <p><strong>The interview has ended.</strong></p>
+    <p id="outcome" class="muted" role="status">Thank you for your time. You can close this page.</p>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/livekit-client@2/dist/livekit-client.umd.min.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const b64 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+let room, tick, joinTimer, started=false, ended=false, outcome='';
+const agent='interviewer-v2';
+const unavailable="The interviewer wasn't available. Please try again during your scheduled time or reply to your invitation for help.";
+const dropped="The call ended early. Please reply to your invitation so the team can help you finish.";
+function finish(message) {
+  if (ended) return;
+  ended=true; clearInterval(tick); clearTimeout(joinTimer);
+  $("outcome").textContent=message;
+  show("done");
+  if(room) room.disconnect().catch(()=>{});
+}
+function statusMessage() {
+  if (outcome==='asked_for_person') return "Your interview has stopped. Please reply to your invitation to reach the team.";
+  if (outcome==='no_consent') return "No recording was started. Please reply to your invitation if you would like to speak with a person.";
+  if (outcome==='candidate_stopped') return "The interview has stopped. You can close this page.";
+  if (outcome==='driving') return "Please return when you are safely parked.";
+  if (['completed','incomplete','vehicle_review'].includes(outcome)) return "Thank you for your time. You can close this page.";
+  return started?dropped:unavailable;
+}
+
+
+async function unlock(code) {
+  const raw = b64(location.hash.slice(1));
+  const salt = raw.slice(0, 16), iv = raw.slice(16, 28), body = raw.slice(28);
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(code), "PBKDF2", false, ["deriveKey"]);
+  const key = await crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: 200000, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+  return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, body)));
+}
+
+function show(id) { for (const s of ["start", "live", "done"]) $(s).hidden = s !== id; }
+function setState(text, cls) { $("state").textContent = text; $("dot").className = "dot" + (cls ? " " + cls : ""); }
+
+async function start() {
+  if ($("go").disabled || ended) return;
+  $("err").textContent = "";
+  if(location.hash.length<20){$("err").textContent="Please open the full link from your invitation."; return;}
+  $("go").disabled=true;
+  let pass;
+  try { pass=await unlock($("code").value.trim()); }
+  catch (_) { $("err").textContent="That code doesn't match this link. Please check it and try again."; $("go").disabled=false; return; }
+  if(pass.protocol!=='conversation-v2'){finish("This invitation uses an older interview. Please request a new link.");return;}
+  show("live");
+  const LK=window.LivekitClient;
+  if(!LK){finish(unavailable);return;}
+  room=new LK.Room({audioCaptureDefaults:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+  const E=LK.RoomEvent;
+  const subscribe=(pub,who)=>{
+    if(who.identity===agent && pub.kind==='audio') pub.setSubscribed(true);
+  };
+  room.on(E.TrackPublished,subscribe);
+  room.on(E.TrackSubscribed,(track,_,who)=>{
+    if(ended || track.kind!=='audio' || who.identity!==agent) return;
+    const audio=track.attach();
+    document.body.appendChild(audio);
+    audio.play().catch(()=>{if(!ended){ $("hear").hidden=false; $("hint").textContent="If you can't hear the interview, tap Enable sound."; }});
+  });
+  room.on(E.DataReceived,(bytes,who,_,topic)=>{
+    if(who?.identity===agent && topic==='end-v2')outcome=new TextDecoder().decode(bytes);
+  });
+  room.on(E.ActiveSpeakersChanged,(speakers)=>{
+    if(ended)return;
+    if(speakers.some(p=>p.identity===agent)){
+      started=true;clearTimeout(joinTimer);
+      setState("The interviewer is speaking","talking");
+      $("hint").textContent="Please wait for the question to finish before answering.";
+    } else if(started) {
+      setState(speakers.some(p=>p.identity===room.localParticipant.identity)?"Listening to you":"Connected","listening");
+    }
+  });
+  room.on(E.Disconnected,()=>finish(statusMessage()));
+  room.on(E.AudioPlaybackStatusChanged,()=>{$("hear").hidden=room.canPlaybackAudio;});
+  $("hear").onclick=()=>room.startAudio().catch(()=>finish("Please check your sound settings and reopen your link."));
+  joinTimer=setTimeout(()=>finish(unavailable),50000);
+  try {
+    await room.connect(pass.url,pass.token,{autoSubscribe:false});
+    if(ended){await room.disconnect();return;}
+    for(const p of room.remoteParticipants.values()) for(const pub of p.trackPublications.values()) subscribe(pub,p);
+    await room.startAudio();
+    await room.localParticipant.setMicrophoneEnabled(true);
+    if(ended){await room.disconnect();return;}
+    if(!started){
+      setState("Waiting for the interviewer","listening");
+      $("hint").textContent="Please keep this page open. If the interviewer cannot join, we'll let you know here.";
+      clearTimeout(joinTimer);
+      joinTimer=setTimeout(()=>finish(unavailable),30000);
+    }
+  } catch(e) {
+    finish(/Permission|NotAllowed/i.test(String(e))?"The microphone is blocked. Allow it and reopen your link.":unavailable);
+    return;
+  }
+  const t0=Date.now();
+  tick=setInterval(()=>{const s=Math.floor((Date.now()-t0)/1000);$("timer").textContent=String(Math.floor(s/60)).padStart(2,"0")+":"+String(s%60).padStart(2,"0");},1000);
+}
+
+$("go").addEventListener("click",start);
+$("code").addEventListener("keydown",e=>{if(e.key==="Enter")start();});
+$("end").addEventListener("click",()=>finish("You ended the interview. Reply to your invitation if you need help."));
+</script>
+</body>
+</html>
